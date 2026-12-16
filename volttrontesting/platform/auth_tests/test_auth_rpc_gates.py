@@ -164,7 +164,8 @@ class _Wired:
         service.vip = SimpleNamespace(
             rpc=self.rpc,
             auth=SimpleNamespace(
-                get_capabilities=lambda user: capabilities.get(user, {})))
+                get_capabilities=lambda user: capabilities.get(user, {}),
+                refresh_capabilities=lambda user: capabilities.get(user, {})))
         self.service = service
 
     def call(self, user, name, *args, peer="unrelated.peer", **kwargs):

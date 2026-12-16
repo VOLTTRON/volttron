@@ -375,11 +375,14 @@ class RPC(SubsystemBase):
                     ),
                 )
             user_capabilites = auth.get_capabilities(user)
+            user_capabilities_names = set(user_capabilites.keys()) if user_capabilites else set()
+            if required_caps != {""} and not required_caps.issubset(user_capabilities_names):
+                # The capabilities of a user that has only just connected may
+                # not have reached this agent yet: check with the auth service
+                # before refusing (#3419).
+                user_capabilites = auth.refresh_capabilities(user)
+                user_capabilities_names = set(user_capabilites.keys()) if user_capabilites else set()
             _log.debug("**user caps is: {}".format(user_capabilites))
-            if user_capabilites:
-                user_capabilities_names = set(user_capabilites.keys())
-            else:
-                user_capabilities_names = set()
             if required_caps == {""}:
                 pass
             elif not required_caps.issubset(user_capabilities_names):
