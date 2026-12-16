@@ -173,6 +173,12 @@ class Auth(SubsystemBase):
         return self._user_to_capabilities.get(user_id, [])
 
     def _may_refresh(self, user_id, now):
+        """
+        Decides whether a refresh for a user may go ahead now, and records it
+        if so. It may not when the user was refreshed less than the interval
+        ago, or when the limit of tracked users is reached by users that were
+        refreshed within the interval.
+        """
         last = self._last_refresh.get(user_id)
         if last is not None and now - last < _REFRESH_INTERVAL:
             return False
