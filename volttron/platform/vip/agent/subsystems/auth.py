@@ -23,7 +23,10 @@
 # }}}
 
 import logging
+import time
+
 import gevent
+import gevent.lock
 
 import weakref
 
@@ -54,6 +57,12 @@ _log = logging.getLogger(__name__)
 # Bounds the set of peers whose refused updates were logged.
 _REFUSED_PEERS_LIMIT = 1024
 
+# A refused call refetches the capabilities (refresh_capabilities), at most
+# once per this many seconds for each user, and for at most this many users
+# at a time.
+_REFRESH_INTERVAL = 1.0
+_REFRESHED_USERS_LIMIT = 1024
+
 
 class Auth(SubsystemBase):
     def __init__(self, owner, core, rpc):
@@ -62,6 +71,8 @@ class Auth(SubsystemBase):
         self._rpc = weakref.ref(rpc)
         self._user_to_capabilities = {}
         self._dirty = True
+        self._fetch_lock = gevent.lock.Semaphore()
+        self._last_refresh = {}
         self._refused_peers = set()
         self._refusals_suppressed = False
         self._csr_certs = dict()
@@ -109,17 +120,21 @@ class Auth(SubsystemBase):
         core.onsetup.connect(onsetup, self)
 
     def _fetch_capabilities(self):
-        while self._dirty:
-            self._dirty = False
-            try:
-                self._user_to_capabilities = (
-                    self._rpc()
-                    .call(AUTH, "get_user_to_capabilities")
-                    .get(timeout=10)
-                )
-                _log.debug("self. user to cap %s", self._user_to_capabilities)
-            except RemoteError:
-                self._dirty = True
+        # A caller that arrives while another is fetching waits for that
+        # fetch and uses its result, instead of using the cache before the
+        # fetch has replaced it.
+        with self._fetch_lock:
+            while self._dirty:
+                self._dirty = False
+                try:
+                    self._user_to_capabilities = (
+                        self._rpc()
+                        .call(AUTH, "get_user_to_capabilities")
+                        .get(timeout=10)
+                    )
+                    _log.debug("self. user to cap %s", self._user_to_capabilities)
+                except RemoteError:
+                    self._dirty = True
 
     def get_capabilities(self, user_id):
         """
@@ -132,6 +147,50 @@ class Auth(SubsystemBase):
         """
         self._fetch_capabilities()
         return self._user_to_capabilities.get(user_id, [])
+
+    def refresh_capabilities(self, user_id):
+        """
+        Fetches the capabilities from the auth service again and returns
+        those of a given user.
+
+        The cache is replaced when the auth service pushes an update, and the
+        push follows the entry becoming valid for connections. A user that
+        connects in between has no capabilities here yet. A caller that finds
+        a capability missing asks again before it refuses (#3419).
+
+        The fetch is made at most once per interval for each user, so a peer
+        whose calls are refused cannot make this agent query the auth service
+        at the rate it calls.
+
+        :param user_id: user id field from VOLTTRON Interconnect Protocol
+        :type user_id: str
+        :returns: list of capabilities
+        :rtype: list
+        """
+        if self._may_refresh(user_id, time.monotonic()):
+            self._dirty = True
+            self._fetch_capabilities()
+        return self._user_to_capabilities.get(user_id, [])
+
+    def _may_refresh(self, user_id, now):
+        """
+        Decides whether a refresh for a user may go ahead now, and records it
+        if so. It may not when the user was refreshed less than the interval
+        ago, or when the limit of tracked users is reached by users that were
+        refreshed within the interval.
+        """
+        last = self._last_refresh.get(user_id)
+        if last is not None and now - last < _REFRESH_INTERVAL:
+            return False
+        if last is None and len(self._last_refresh) >= _REFRESHED_USERS_LIMIT:
+            self._last_refresh = {
+                user: at for user, at in self._last_refresh.items()
+                if now - at < _REFRESH_INTERVAL
+            }
+            if len(self._last_refresh) >= _REFRESHED_USERS_LIMIT:
+                return False
+        self._last_refresh[user_id] = now
+        return True
 
     def _log_refusal(self, peer, user):
         """One warning per refusing peer, up to a limit, so a peer that keeps

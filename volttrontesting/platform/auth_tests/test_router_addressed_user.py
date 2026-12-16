@@ -669,7 +669,8 @@ def _gated_rpc(owner, capabilities):
     rpc = RPC(core, owner, MagicMock())
     owner.vip = SimpleNamespace(
         auth=SimpleNamespace(
-            get_capabilities=lambda user: capabilities.get(user, {})))
+            get_capabilities=lambda user: capabilities.get(user, {}),
+            refresh_capabilities=lambda user: capabilities.get(user, {})))
     return rpc
 
 
